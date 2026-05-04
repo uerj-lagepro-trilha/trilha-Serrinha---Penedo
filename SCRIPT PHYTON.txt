@@ -1,0 +1,81 @@
+import arcpy
+from arcpy import env
+from arcpy.sa import *
+
+# Ativa Spatial Analyst
+arcpy.CheckOutExtension("Spatial")
+
+# Define a pasta de trabalho
+workspace = r"C:\Users\USER\Desktop\mapas de teste\Teste phyton trilha"
+env.workspace = workspace
+env.overwriteOutput = True
+
+# Arquivos de entrada
+raster_reclass = r"reclass"             # raster GRID de declividades
+ponto_origem = r"origem.shp"            # ponto A, ID = 1
+ponto_destino = r"destino.shp"          # ponto B, ID = 2
+
+# Ajuste de SnapRaster e extensão
+env.snapRaster = raster_reclass
+env.extent = raster_reclass
+
+# Obter tamanho da célula do raster
+cell_size = arcpy.GetRasterProperties_management(raster_reclass, "CELLSIZEX")
+cell_size = float(cell_size.getOutput(0))
+print("Cell size do raster:", cell_size)
+
+# Criar buffer para origem e destino (raio >= tamanho da célula)
+buffer_origem = ponto_origem.replace(".shp", "_buf")
+buffer_destino = ponto_destino.replace(".shp", "_buf")
+arcpy.Buffer_analysis(ponto_origem, buffer_origem, "{} Meters".format(cell_size))
+arcpy.Buffer_analysis(ponto_destino, buffer_destino, "{} Meters".format(cell_size))
+print("Buffers criados.")
+
+# Rasterizar buffers
+orig_raster = workspace + r"\orig_rast"
+dest_raster = workspace + r"\dest_rast"
+
+# Campo válido para FeatureToRaster
+campo_valor = arcpy.ListFields(ponto_origem)[0].name  # pega o primeiro campo válido
+arcpy.FeatureToRaster_conversion(buffer_origem, campo_valor, orig_raster, cell_size)
+arcpy.FeatureToRaster_conversion(buffer_destino, campo_valor, dest_raster, cell_size)
+print("Buffers rasterizados.")
+
+# Preencher NODATA no raster de custo
+custo_rast = workspace + r"\custo_rast"
+custo = Raster(raster_reclass)
+custo = Con(IsNull(custo), 1000, custo)  # valor alto para NODATA
+custo.save(custo_rast)
+print("Raster de custo pronto.")
+
+# Calcular distância de custo
+dist_rast = workspace + r"\custo_dist"
+back_rast = workspace + r"\custo_back"
+try:
+    out_cost = CostDistance(orig_raster, custo_rast, "", back_rast)
+    out_cost.save(dist_rast)
+    print("Distância de custo calculada.")
+except Exception as e:
+    print("Erro no CostDistance:", e)
+    raise
+
+# Calcular caminho ótimo
+caminho_rast = workspace + r"\trilha_ideal"
+try:
+    out_path = CostPath(dest_raster, dist_rast, back_rast, "EACH_CELL")
+    out_path.save(caminho_rast)
+    print("Caminho ótimo calculado.")
+except Exception as e:
+    print("Erro no CostPath:", e)
+    raise
+
+# Converter para shapefile linha
+shp_saida = workspace + r"\trilha_ideal.shp"
+try:
+    arcpy.RasterToPolyline_conversion(caminho_rast, shp_saida, "ZERO", 0, "NO_SIMPLIFY", "VALUE")
+    print("Trilha convertida para shapefile.")
+except Exception as e:
+    print("Erro ao converter raster para shapefile:", e)
+    raise
+
+print("Processo concluído.")
