@@ -1,0 +1,215 @@
+import arcpy
+from arcpy import env
+from arcpy.sa import *
+
+# =========================================================
+# EXTENSÃO
+# =========================================================
+arcpy.CheckOutExtension("Spatial")
+
+# =========================================================
+# WORKSPACE
+# =========================================================
+workspace = r"C:\Users\USER\Desktop\mapas de teste\Teste phyton trilha"
+
+env.workspace = workspace
+env.overwriteOutput = True
+
+# =========================================================
+# ENTRADAS
+# =========================================================
+
+# MDE / DEM
+dem = workspace + r"\dem.tif"
+
+# Pontos
+ponto_origem = workspace + r"\origem.shp"
+ponto_destino = workspace + r"\destino.shp"
+
+# =========================================================
+# VERIFICAÇÕES
+# =========================================================
+for arq in [dem, ponto_origem, ponto_destino]:
+
+    if not arcpy.Exists(arq):
+        raise Exception("Arquivo não encontrado: {}".format(arq))
+
+# =========================================================
+# AMBIENTE
+# =========================================================
+env.snapRaster = dem
+env.extent = dem
+
+# =========================================================
+# TAMANHO CÉLULA
+# =========================================================
+cell_size = float(
+    arcpy.GetRasterProperties_management(
+        dem,
+        "CELLSIZEX"
+    ).getOutput(0)
+)
+
+print("Cell size:", cell_size)
+
+# =========================================================
+# SAÍDAS
+# =========================================================
+slope_raster = workspace + r"\slope.tif"
+custo_raster = workspace + r"\custo_slope.tif"
+
+buffer_origem = workspace + r"\origem_buf.shp"
+buffer_destino = workspace + r"\destino_buf.shp"
+
+orig_raster = workspace + r"\orig_rast.tif"
+dest_raster = workspace + r"\dest_rast.tif"
+
+dist_rast = workspace + r"\cost_dist.tif"
+back_rast = workspace + r"\cost_back.tif"
+
+path_rast = workspace + r"\trilha_menor_declividade.tif"
+
+saida_linha = workspace + r"\trilha_menor_declividade.shp"
+
+# =========================================================
+# APAGAR ANTIGOS
+# =========================================================
+arquivos = [
+    slope_raster,
+    custo_raster,
+    buffer_origem,
+    buffer_destino,
+    orig_raster,
+    dest_raster,
+    dist_rast,
+    back_rast,
+    path_rast,
+    saida_linha
+]
+
+for arq in arquivos:
+
+    if arcpy.Exists(arq):
+
+        try:
+            arcpy.Delete_management(arq)
+        except:
+            pass
+
+# =========================================================
+# CALCULAR DECLIVIDADE
+# =========================================================
+print("Calculando declividade...")
+
+slope = Slope(
+    dem,
+    "DEGREE"
+)
+
+slope.save(slope_raster)
+
+# =========================================================
+# RECLASSIFICAR DECLIVIDADE
+# =========================================================
+print("Reclassificando declividade...")
+
+# Penalização forte para encostas íngremes
+custo = Reclassify(
+    slope,
+    "VALUE",
+    RemapRange([
+        [0, 3, 8],
+        [3, 8, 20],
+        [8, 20, 200],
+        [20, 45, 500],
+        [45, 100, 999],
+        
+    ])
+)
+
+custo.save(custo_raster)
+
+# =========================================================
+# BUFFERS
+# =========================================================
+print("Criando buffers...")
+
+arcpy.Buffer_analysis(
+    ponto_origem,
+    buffer_origem,
+    "{} Meters".format(cell_size)
+)
+
+arcpy.Buffer_analysis(
+    ponto_destino,
+    buffer_destino,
+    "{} Meters".format(cell_size)
+)
+
+# =========================================================
+# RASTERIZAR
+# =========================================================
+print("Rasterizando buffers...")
+
+campo = "FID"
+
+arcpy.FeatureToRaster_conversion(
+    buffer_origem,
+    campo,
+    orig_raster,
+    cell_size
+)
+
+arcpy.FeatureToRaster_conversion(
+    buffer_destino,
+    campo,
+    dest_raster,
+    cell_size
+)
+
+# =========================================================
+# COST DISTANCE
+# =========================================================
+print("Calculando CostDistance...")
+
+cost_dist = CostDistance(
+    orig_raster,
+    custo_raster,
+    "",
+    back_rast
+)
+
+cost_dist.save(dist_rast)
+
+# =========================================================
+# COST PATH
+# =========================================================
+print("Calculando caminho ótimo...")
+
+path = CostPath(
+    dest_raster,
+    dist_rast,
+    back_rast,
+    "EACH_CELL"
+)
+
+path.save(path_rast)
+
+# =========================================================
+# CONVERTER PARA LINHA
+# =========================================================
+print("Convertendo para linha...")
+
+arcpy.RasterToPolyline_conversion(
+    path_rast,
+    saida_linha,
+    "ZERO",
+    0,
+    "NO_SIMPLIFY",
+    "VALUE"
+)
+
+# =========================================================
+# FINAL
+# =========================================================
+arcpy.CheckInExtension("Spatial")
